@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.4.22](https://github.com/monitoring-forge/mackerel-plugin-axslog/compare/v0.4.21...v0.4.22) - 2026-11-30
+
+- ci: bump the dependencies group with 2 updates by @dependabot[bot] in https://github.com/monitoring-forge/mackerel-plugin-axslog/pull/133
+
 ## [v0.4.21](https://github.com/monitoring-forge/mackerel-plugin-axslog/compare/v0.4.20...v0.4.21) - 2026-11-17
 
 - .gitignore: add /bench/ to ignore list by @kazeburo in https://github.com/monitoring-forge/mackerel-plugin-axslog/pull/116
