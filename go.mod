@@ -3,7 +3,7 @@ module github.com/monitoring-forge/mackerel-plugin-axslog
 go 1.27.0
 
 require (
-	github.com/buger/jsonparser v1.6.1
+	github.com/buger/jsonparser v1.7.0
 	github.com/dustin/go-humanize v1.1.0
 	github.com/mackerelio/golib v1.2.2
 	github.com/monitoring-forge/flagrun v0.0.11
@@ -19,5 +19,5 @@ require (
 	github.com/mackerelio/checkers v0.2.1 // indirect
 	github.com/monitoring-forge/saferio v0.0.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
