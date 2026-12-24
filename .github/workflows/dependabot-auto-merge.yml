@@ -1,4 +1,4 @@
-name: Auto-merge tagpr updates
+name: Auto-merge approved Dependabot updates
 
 on:
   workflow_run:
@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: tagpr-auto-merge-${{ github.event.workflow_run.head_branch }}
+  group: dependabot-auto-merge-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -24,7 +24,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - name: Verify tests and tagpr-only changes
+      - name: Verify tests and allowed changes
         id: verify
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -41,6 +41,60 @@ jobs:
               core.info('Skip: no current successful test run in this repository.');
               return;
             }
+            const allowed = new Set(['sync', 'sys', 'term', 'text', 'time'].map(name => 'golang.org/x/' + name));
+            const requirement = /^([ \t]*(?:require[ \t]+)?)(golang\.org\/x\/\w+)([ \t]+)v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)([ \t]*(?:\/\/ indirect)?)$/;
+            function goUpdates(before, after) {
+              const lines = before.split('\n');
+              const next = after.split('\n');
+              if (lines.length !== next.length) return null;
+              const updates = new Map();
+              let inRequire = false;
+              for (const [i, line] of lines.entries()) {
+                if (line === next[i]) {
+                  if (/^require[ \t]+\($/.test(line)) inRequire = true;
+                  if (/^[ \t]*\)$/.test(line)) inRequire = false;
+                  continue;
+                }
+                const a = requirement.exec(line);
+                const b = requirement.exec(next[i]);
+                if (!a || !b || !allowed.has(a[2]) || updates.has(a[2]) ||
+                    [1, 2, 3, 4, 7].some(k => a[k] !== b[k]) ||
+                    (inRequire ? a[1].includes('require') : !a[1].includes('require'))) return null;
+                if (BigInt(b[5]) < BigInt(a[5]) ||
+                    (a[5] === b[5] && BigInt(b[6]) <= BigInt(a[6]))) return null;
+                const key = match => match[2] + ' v' + match.slice(4, 7).join('.');
+                updates.set(a[2], {old: key(a), next: key(b)});
+              }
+              return updates.size ? updates : null;
+            }
+
+            function validSums(before, after, updates) {
+              const parse = text => {
+                const sums = new Map();
+                for (const line of text.trimEnd().split('\n')) {
+                  const match = /^(\S+ \S+) h1:([A-Za-z0-9+/]{43}=)$/.exec(line);
+                  if (!match || sums.has(match[1])) return null;
+                  sums.set(match[1], match[2]);
+                }
+                return sums;
+              };
+              const a = parse(before);
+              const b = parse(after);
+              if (!a || !b) return false;
+              const removed = new Set(), added = new Set();
+              for (const {old, next} of updates.values()) {
+                if (!b.has(next) || !b.has(next + '/go.mod') || a.has(next)) return false;
+                for (const suffix of ['', '/go.mod']) {
+                  removed.add(old + suffix);
+                  added.add(next + suffix);
+                }
+              }
+              for (const [key, hash] of a) {
+                if (b.has(key) ? b.get(key) !== hash : !removed.has(key)) return false;
+              }
+              return [...b.keys()].every(key => a.has(key) || added.has(key));
+            }
+
             const prs = await github.paginate(github.rest.pulls.list, {
               owner, repo, state: 'open', head: `${owner}:${run.head_branch}`, per_page: 100,
             });
@@ -55,31 +109,34 @@ jobs:
                 owner, repo, pull_number: pr.number, per_page: 100,
               });
               if (!files.length || files.length !== pr.changed_files) continue;
-              let tagprOnly = true;
-              const normalize = text => text.replace(
-                /^(\s*(?:-\s+)?uses:\s*Songmu\/tagpr@)[a-zA-Z0-9._/-]+(?:[ \t]+#[^\r\n]*)?[ \t]*$/gm,
-                '$1<ref>',
-              );
-              for (const file of files) {
-                if (file.status !== 'modified' || !/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file.filename)) {
-                  tagprOnly = false;
-                  break;
+              if (files.some(file => file.status !== 'modified')) continue;
+              const read = async (path, ref) => {
+                const {data} = await github.rest.repos.getContent({owner, repo, path, ref});
+                if (data.type !== 'file' || data.encoding !== 'base64') throw new Error('Unexpected file response');
+                return Buffer.from(data.content, 'base64').toString('utf8');
+              };
+              const diff = path => Promise.all([read(path, pr.base.sha), read(path, pr.head.sha)]);
+              if (files.length === 2 && ['go.mod', 'go.sum'].every(path => files.some(f => f.filename === path))) {
+                const updates = goUpdates(...await diff('go.mod'));
+                if (!updates || !validSums(...await diff('go.sum'), updates)) continue;
+              } else {
+                let tagprOnly = true;
+                const normalize = text => text.replace(
+                  /^(\s*(?:-\s+)?uses:\s*Songmu\/tagpr@)[a-zA-Z0-9._/-]+(?:[ \t]+#[^\r\n]*)?[ \t]*$/gm,
+                  '$1<ref>',
+                );
+                for (const file of files) {
+                  if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file.filename)) {
+                    tagprOnly = false;
+                    break;
+                  }
+                  const [before, after] = await diff(file.filename);
+                  if (before === after || normalize(before) !== normalize(after)) {
+                    tagprOnly = false;
+                    break;
+                  }
                 }
-                const read = async ref => {
-                  const {data} = await github.rest.repos.getContent({owner, repo, path: file.filename, ref});
-                  if (data.type !== 'file' || data.encoding !== 'base64') throw new Error('Unexpected file response');
-                  return Buffer.from(data.content, 'base64').toString('utf8');
-                };
-                const before = await read(pr.base.sha);
-                const after = await read(pr.head.sha);
-                if (before === after || normalize(before) !== normalize(after)) {
-                  tagprOnly = false;
-                  break;
-                }
-              }
-              if (!tagprOnly) {
-                core.info(`Skip #${pr.number}: changes are not limited to Songmu/tagpr references.`);
-                continue;
+                if (!tagprOnly) continue;
               }
 
               // Reject a superseded success or a pending/failed rerun for this exact head.
