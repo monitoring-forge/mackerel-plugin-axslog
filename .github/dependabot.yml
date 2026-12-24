@@ -34,7 +34,21 @@ updates:
     commit-message:
       prefix: "go:"
     groups:
+      golang-x:
+        patterns:
+          - "golang.org/x/sync"
+          - "golang.org/x/sys"
+          - "golang.org/x/term"
+          - "golang.org/x/text"
+          - "golang.org/x/time"
+        update-types: ["minor", "patch"]
       dependencies:
         patterns:
           - "*"
+        exclude-patterns:
+          - "golang.org/x/sync"
+          - "golang.org/x/sys"
+          - "golang.org/x/term"
+          - "golang.org/x/text"
+          - "golang.org/x/time"
     open-pull-requests-limit: 20
