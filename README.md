@@ -165,3 +165,13 @@ LTSV は専用パーサー、JSON は必要なキーを直接検索するパー�
 ## ライセンス
 
 [MIT License](LICENSE) で提供しています。
+
+## Verify release archives
+
+Verify the build provenance of a downloaded release archive with the GitHub CLI:
+
+```sh
+gh attestation verify mackerel-plugin-axslog_linux_amd64.zip --repo monitoring-forge/mackerel-plugin-axslog
+```
+
+Use the downloaded archive name for other platforms. Attestations are available for releases published after this workflow was introduced.
