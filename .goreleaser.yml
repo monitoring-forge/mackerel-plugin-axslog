@@ -16,6 +16,7 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 release:
   use_existing_draft: true
+  draft: true
   github:
     owner: monitoring-forge
     name: mackerel-plugin-axslog
