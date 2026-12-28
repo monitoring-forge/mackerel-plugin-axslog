@@ -43,6 +43,7 @@
 #       Prefix of commit message. Default is "[tagpr]"
 #
 [tagpr]
+	release = draft
 	vPrefix = true
 	releaseBranch = master
 	versionFile = Makefile
