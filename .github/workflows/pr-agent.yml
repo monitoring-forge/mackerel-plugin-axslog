@@ -1,3 +1,6 @@
+# GitHub Actions workflow for PR Agent
+# This workflow triggers on pull request events and issue comments.
+# It runs the PR Agent action to automatically review and suggest improvements for pull requests.
 name: PR Agent
 on:
     pull_request:
@@ -26,7 +29,7 @@ jobs:
                   github_action_config.auto_improve: "true"
                   github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
                   config.model: "openrouter/openai/gpt-6-sol"
-                  config.fallback_models: '["openrouter/openai/gpt-5.6-terra"]'
+                  config.fallback_models: '["openrouter/anthropic/claude-sonnet-5.6"]'
                   config.custom_model_max_tokens: 256000
                   config.max_model_tokens: 120000
                   config.temperature: "0"
@@ -48,3 +51,15 @@ jobs:
                       Do not suggest refactoring unless it addresses
                       a maintainability or correctness issue.
                       Be concise.
+
+                      Pay particular attention to:
+                      - IPv4 and IPv6 compatibility
+                      - IPv6 zone identifiers and address normalization
+                      - Host and port construction using net.JoinHostPort
+                      - DNS resolution and connection address consistency
+                      - Context cancellation and timeout handling
+                      - Go standard library interface contracts
+                      - Backward compatibility of CLI options and exit codes
+
+                      Report only actionable issues with concrete failure scenarios.
+                      Do not report purely theoretical edge cases.
