@@ -1,4 +1,4 @@
-VERSION=0.4.22
+VERSION=0.4.23
 GITCOMMIT?=$(shell git describe --dirty --always)
 LDFLAGS=-ldflags "-w -s -X main.version=${VERSION} -X main.commit=${GITCOMMIT}"
 
