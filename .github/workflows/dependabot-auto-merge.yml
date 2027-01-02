@@ -1,8 +1,8 @@
-name: Auto-merge approved Dependabot updates
+name: Auto-merge Dependabot and file-sync updates
 
 on:
   workflow_run:
-    workflows: [test, Tests, CI]
+    workflows: [test, Tests, CI, benchmark, CodeQL]
     types: [completed]
 
 permissions: {}
@@ -31,13 +31,17 @@ jobs:
           script: |
             const {owner, repo} = context.repo;
             const fullName = `${owner}/${repo}`;
+            const tests = ['.github/workflows/test.yml', '.github/workflows/ci.yml'];
+            const benchmark = '.github/workflows/benchmark.yml';
+            const codeql = 'dynamic/github-code-scanning/codeql';
+            const pathOf = run => run.path?.split('@')[0];
             const eventRun = context.payload.workflow_run;
             const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: eventRun.id});
             if (run.status !== 'completed' || run.conclusion !== 'success' ||
                 run.run_attempt !== eventRun.run_attempt ||
                 !['push', 'pull_request'].includes(run.event) ||
                 run.head_repository?.full_name !== fullName ||
-                !['.github/workflows/test.yml', '.github/workflows/ci.yml'].includes(run.path?.split('@')[0])) {
+                ![...tests, benchmark, codeql].includes(pathOf(run))) {
               core.info('Skip: no current successful test run in this repository.');
               return;
             }
@@ -95,12 +99,64 @@ jobs:
               return [...b.keys()].every(key => a.has(key) || added.has(key));
             }
 
+            async function matchesRelease(pr, files) {
+              const sources = new Map([
+                ['.github/workflows/pr-agent.yml', '.github/workflows/pr-agent.yml'],
+                ['.github/workflows/dependabot-auto-merge.yml', '.github/workflows/dependabot-auto-merge.yml'],
+                ['.github/dependabot.yml', '.github/dependabot-for-sync.yml'],
+                ['.golangci.yml', '.golangci.yml'],
+              ]);
+              if (files.some(f => !sources.has(f.filename) || !['added', 'modified'].includes(f.status))) return false;
+              const source = {owner, repo: 'github-common'};
+              const {data: release} = await github.rest.repos.getLatestRelease(source);
+              const tree = async (target, tree_sha) => {
+                const {data} = await github.rest.git.getTree({...target, tree_sha, recursive: '1'});
+                if (data.truncated) throw new Error('Incomplete file tree');
+                return new Map(data.tree.map(entry => [entry.path, entry]));
+              };
+              const [expected, actual] = await Promise.all([
+                tree(source, release.tag_name), tree({owner, repo}, pr.head.sha),
+              ]);
+              return files.every(({filename}) => {
+                const a = expected.get(sources.get(filename));
+                const b = actual.get(filename);
+                return a?.mode === '100644' && b?.mode === a.mode && a.sha === b.sha;
+              });
+            }
+
+            async function syncChecksPassed(pr) {
+              const workflows = await github.paginate(github.rest.actions.listRepoWorkflows, {owner, repo, per_page: 100});
+              const required = workflows.filter(w => tests.includes(w.path) || w.path === benchmark);
+              if (!required.some(w => tests.includes(w.path))) return false;
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                owner, repo, head_sha: pr.head.sha, per_page: 100,
+              });
+              const latest = new Map();
+              for (const r of runs.sort((a, b) => b.id - a.id)) {
+                if (r.head_branch !== pr.head.ref || r.head_repository?.full_name !== fullName ||
+                    !['push', 'pull_request'].includes(r.event)) continue;
+                const path = pathOf(r);
+                if (![...tests, benchmark, codeql].includes(path)) continue;
+                const key = path + ':' + r.event;
+                if (!latest.has(key)) latest.set(key, r);
+              }
+              // A push may finish before GitHub even creates the PR's benchmark run.
+              const checks = [...latest.values()];
+              return required.every(w => w.state === 'active' && checks.some(r =>
+                r.workflow_id === w.id && (w.path !== benchmark || r.event === 'pull_request'))) &&
+                checks.every(r => r.status === 'completed' && r.conclusion === 'success');
+            }
+
             const prs = await github.paginate(github.rest.pulls.list, {
               owner, repo, state: 'open', head: `${owner}:${run.head_branch}`, per_page: 100,
             });
             for (const candidate of prs) {
               const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: candidate.number});
-              if (pr.user.login !== 'dependabot[bot]' || pr.draft ||
+              const sync = pr.user.id === 312405152 && pr.user.login === 'monitoring-forge-files-sync-action[bot]' &&
+                pr.head.ref === 'files-sync/monitoring-forge-github-common-0' &&
+                ['automated', 'file-sync'].every(label => pr.labels.some(l => l.name === label));
+              if (!sync && (pr.user.login !== 'dependabot[bot]' || !tests.includes(pathOf(run)))) continue;
+              if (pr.state !== 'open' || pr.draft || pr.head.ref !== run.head_branch ||
                   pr.head.repo?.full_name !== fullName || pr.head.sha !== run.head_sha ||
                   pr.base.ref !== context.payload.repository.default_branch) continue;
 
@@ -109,34 +165,42 @@ jobs:
                 owner, repo, pull_number: pr.number, per_page: 100,
               });
               if (!files.length || files.length !== pr.changed_files) continue;
-              if (files.some(file => file.status !== 'modified')) continue;
-              const read = async (path, ref) => {
-                const {data} = await github.rest.repos.getContent({owner, repo, path, ref});
-                if (data.type !== 'file' || data.encoding !== 'base64') throw new Error('Unexpected file response');
-                return Buffer.from(data.content, 'base64').toString('utf8');
-              };
-              const diff = path => Promise.all([read(path, pr.base.sha), read(path, pr.head.sha)]);
-              if (files.length === 2 && ['go.mod', 'go.sum'].every(path => files.some(f => f.filename === path))) {
-                const updates = goUpdates(...await diff('go.mod'));
-                if (!updates || !validSums(...await diff('go.sum'), updates)) continue;
-              } else {
-                let tagprOnly = true;
-                const normalize = text => text.replace(
-                  /^(\s*(?:-\s+)?uses:\s*Songmu\/tagpr@)[a-zA-Z0-9._/-]+(?:[ \t]+#[^\r\n]*)?[ \t]*$/gm,
-                  '$1<ref>',
-                );
-                for (const file of files) {
-                  if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file.filename)) {
-                    tagprOnly = false;
-                    break;
-                  }
-                  const [before, after] = await diff(file.filename);
-                  if (before === after || normalize(before) !== normalize(after)) {
-                    tagprOnly = false;
-                    break;
-                  }
+              if (sync) {
+                if (!await matchesRelease(pr, files) || !await syncChecksPassed(pr)) {
+                  core.info('Skip: sync diff does not match the latest release or checks are incomplete.');
+                  continue;
                 }
-                if (!tagprOnly) continue;
+              } else {
+                if (files.some(file => file.status !== 'modified')) continue;
+                const read = async (path, ref) => {
+                  const {data} = await github.rest.repos.getContent({owner, repo, path, ref});
+                  if (data.type !== 'file' || data.encoding !== 'base64') throw new Error('Unexpected file response');
+                  return Buffer.from(data.content, 'base64').toString('utf8');
+                };
+                const diff = path => Promise.all([read(path, pr.base.sha), read(path, pr.head.sha)]);
+                if (files.length === 2 && ['go.mod', 'go.sum'].every(path => files.some(f => f.filename === path))) {
+                  const updates = goUpdates(...await diff('go.mod'));
+                  if (!updates || !validSums(...await diff('go.sum'), updates)) continue;
+                } else {
+                  let tagprOnly = true;
+                  const normalize = text => text.replace(
+                    /^(\s*(?:-\s+)?uses:\s*Songmu\/tagpr@)[a-zA-Z0-9._/-]+(?:[ \t]+#[^\r\n]*)?[ \t]*$/gm,
+                    '$1<ref>',
+                  );
+                  for (const file of files) {
+                    if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file.filename)) {
+                      tagprOnly = false;
+                      break;
+                    }
+                    const [before, after] = await diff(file.filename);
+                    if (before === after || normalize(before) !== normalize(after)) {
+                      tagprOnly = false;
+                      break;
+                    }
+                  }
+                  if (!tagprOnly) continue;
+                }
+
               }
 
               // Reject a superseded success or a pending/failed rerun for this exact head.
@@ -165,6 +229,9 @@ jobs:
               const method = repository.mergeCommitAllowed ? 'merge' :
                 repository.squashMergeAllowed ? 'squash' : repository.rebaseMergeAllowed ? 'rebase' : null;
               if (!method) throw new Error('No merge method is enabled');
+              if (sync && files.some(f => f.filename.startsWith('.github/workflows/'))) {
+                core.setOutput('workflows', 'write');
+              }
               core.setOutput('pull-number', pr.number);
               core.setOutput('head-sha', pr.head.sha);
               core.setOutput('merge-method', method);
@@ -182,6 +249,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: ${{ steps.verify.outputs.workflows }}
 
       - name: Merge with GitHub App to trigger push workflows
         if: steps.verify.outputs.pull-number != ''
